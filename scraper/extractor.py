@@ -87,6 +87,7 @@ Rules:
     try:
         response = gemini_client.generate_content_with_retry(prompt)
         content = response.text.strip()
+        logger.debug(f"Gemini raw response length: {len(content)}; first 100 chars: {content[:100]}")
         try:
             return parse_json_safely(content)
         except Exception as json_err:

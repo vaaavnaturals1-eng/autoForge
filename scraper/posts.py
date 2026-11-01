@@ -128,84 +128,69 @@ class LinkedInPostScraper:
                         if post_id in known_ids:
                             continue
 
-                        # Capture post URL / identifier deterministically from DOM attributes & links
+                        # Capture post URL / identifier using UI menu method
                         post_url = None
-                        for l in candidate_links:
-                            if l and ("/feed/update/" in l or "/posts/" in l or "/activity/" in l):
-                                post_url = l
-                                break
+                        known_method = None
 
-                        if not post_url:
-                            for sel in [
-                                "a.app-aware-link[href*='/feed/update/']",
-                                "a.app-aware-link[href*='/posts/']",
-                                "a[href*='/feed/update/']",
-                                "a[href*='/posts/']",
-                                ".update-components-actor__sub-description-link",
-                                ".feed-shared-actor__sub-description-link"
-                            ]:
+                        try:
+                                # Grant clipboard permissions for LinkedIn origin
+                                context.grant_permissions(['clipboard-read', 'clipboard-write'], origins=['https://www.linkedin.com'])
+                                # Scroll card into view
+                                card.evaluate('element => element.scrollIntoView({behavior: "smooth", block: "center"})')
+                                page.wait_for_timeout(200)
+                                # Find the control menu button
+                                menu_btn = card.locator('button[aria-label^="Open control menu for post"]').first
+                                if menu_btn.is_visible():
+                                    menu_btn.click(timeout=2000)
+                                    # Wait for menu to appear
+                                    page.wait_for_selector('div[role="menu"]', timeout=3000)
+                                    # Find "Copy link to post" item
+                                    copy_item = page.locator('div[role="menu"] >> text="Copy link to post"').first
+                                    if copy_item.is_visible():
+                                        copy_item.click(timeout=2000)
+                                        page.wait_for_timeout(300)
+                                        # Read clipboard
+                                        clipboard_text = page.evaluate("() => navigator.clipboard.readText()")
+                                        if clipboard_text:
+                                            post_url = clipboard_text.strip()
+                                            # Remove query string
+                                            if '?' in post_url:
+                                                post_url = post_url.split('?')[0]
+                                            known_method = 'menu'
+                                    # Close menu by pressing Escape
+                                    try:
+                                        page.keyboard.press('Escape')
+                                    except:
+                                        pass
+                        except Exception as e:
+                            logger.debug(f"Menu-based permalink extraction failed: {e}")
+
+                            # Fallback to previous scanning methods if menu didn't work
+                            if not post_url:
+                                # Scan candidate_links for typical LinkedIn post URLs
+                                for l in candidate_links:
+                                    if l and ("/feed/update/" in l or "/posts/" in l or "/activity/" in l):
+                                        post_url = l
+                                        known_method = 'candidate_links'
+                                        break
+
+                            if not post_url:
+                                # Try to read URN from data attributes
                                 try:
-                                    el = card.locator(sel).first
-                                    if el.count() > 0:
-                                        href = el.get_attribute("href")
-                                        if href:
-                                            abs_href = absolute_url(href)
-                                            if abs_href and ("/feed/update/" in abs_href or "/posts/" in abs_href or "/activity/" in abs_href):
-                                                post_url = abs_href
+                                    for attr in ["data-id", "data-urn", "data-activity-id", "id"]:
+                                        val = card.get_attribute(attr)
+                                        if val and "activity:" in val:
+                                            match = re.search(r"activity:(\d+)", val)
+                                            if match:
+                                                post_url = f"https://www.linkedin.com/feed/update/urn:li:activity:{match.group(1)}/"
+                                                known_method = 'data-attr'
                                                 break
                                 except Exception:
                                     pass
 
-                        if not post_url:
-                            try:
-                                for attr in ["data-id", "data-urn", "data-activity-id", "id"]:
-                                    val = card.get_attribute(attr)
-                                    if val and "activity:" in val:
-                                        match = re.search(r"activity:(\d+)", val)
-                                        if match:
-                                            post_url = f"https://www.linkedin.com/feed/update/urn:li:activity:{match.group(1)}/"
-                                            break
-                            except Exception:
-                                pass
-
-                        # Try three-dot menu "Copy link to post" inspection if still not found
-                        if not post_url:
-                            try:
-                                menu_btn = card.locator("button.feed-shared-control-menu__trigger, button[aria-label*='Control menu'], button[aria-label*='Open control menu'], button.artdeco-dropdown__trigger").first
-                                if menu_btn.is_visible():
-                                    menu_btn.click(timeout=1000)
-                                    page.wait_for_timeout(300)
-
-                                    copy_item = page.locator("div[role='menuitem']:has-text('Copy link to post'), li:has-text('Copy link to post'), button:has-text('Copy link to post'), .feed-shared-control-menu__item:has-text('Copy link to post')").first
-                                    if copy_item.is_visible():
-                                        for attr in ["href", "data-url", "data-clipboard-text", "clipboard-text"]:
-                                            attr_val = copy_item.get_attribute(attr)
-                                            if attr_val and ("/feed/update/" in attr_val or "/posts/" in attr_val or "/activity/" in attr_val):
-                                                post_url = absolute_url(attr_val)
-                                                break
-
-                                        if not post_url:
-                                            try:
-                                                context.grant_permissions(['clipboard-read', 'clipboard-write'])
-                                            except Exception:
-                                                pass
-                                            copy_item.click(timeout=1000)
-                                            page.wait_for_timeout(300)
-                                            clipboard_url = page.evaluate("navigator.clipboard.readText().catch(() => null)")
-                                            if clipboard_url and ("/feed/update/" in clipboard_url or "/posts/" in clipboard_url or "/activity/" in clipboard_url):
-                                                post_url = clipboard_url.strip()
-
-                                    try:
-                                        page.keyboard.press("Escape")
-                                    except Exception:
-                                        try:
-                                            menu_btn.click(timeout=500)
-                                        except Exception:
-                                            pass
-                            except Exception as menu_err:
-                                logger.debug(f"Three-dot menu permalink extraction skipped/failed: {menu_err}")
-
-                        # Missing-permalink fallback: Do not use search URL as fallback for post_url
+                            # If still no URL, warn and keep None (will be handled later)
+                            if not post_url:
+                                logger.warning(f"Could not extract a valid permalink for post {post_id}. Setting post_url to None.")
                         if not post_url:
                             logger.warning(f"Could not extract a valid permalink for post {post_id}. Setting post_url to None.")
 
@@ -270,3 +255,7 @@ class LinkedInPostScraper:
             finally:
                 browser.close()
         return posts
+
+def scrape_linkedin_posts(query: str, max_posts: int = 15, date_filter: str = "past-24h"):
+    scraper = LinkedInPostScraper()
+    return scraper.search_posts(keywords=query, max_posts=max_posts)

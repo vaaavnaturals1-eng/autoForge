@@ -1,10 +1,17 @@
 import os
 import sys
+# Add project root to path so 'scraper' module is found
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import json
 import time
 import psycopg2
 from psycopg2.extras import execute_values
-from scraper.posts import scrape_linkedin_posts
+from scraper.posts import LinkedInPostScraper
+
+def scrape_linkedin_posts(query: str, max_posts: int = 15, date_filter: str = "past-24h"):
+    scraper = LinkedInPostScraper()
+    return scraper.search_posts(keywords=query, max_posts=max_posts)
 
 def get_db_connection():
     db_url = os.getenv('DATABASE_URL')
