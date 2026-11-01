@@ -33,8 +33,12 @@ jobs:
       - name: Run Scraper
         env:
           LINKEDIN_STORAGE_STATE: ${{ runner.workspace }}/storage_state.json
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          N8N_ENCRYPTION_KEY: ${{ secrets.N8N_ENCRYPTION_KEY }}
         run: python scripts/run_all_profiles.py
 
       - name: Check for auth failure

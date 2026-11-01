@@ -6,7 +6,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 import requests
 
-# Load .env relative to project root (parent of scraper/)
+# Load .env relative to project root (parent of scraper/) - for local dev
 project_root = Path(__file__).resolve().parent.parent
 dotenv_path = project_root / ".env"
 load_dotenv(dotenv_path=dotenv_path)
@@ -30,7 +30,7 @@ class OpenRouterKeyManager:
     def __init__(self):
         self.api_key = os.getenv("OPENROUTER_API_KEY")
         if not self.api_key or self.api_key == "your_openrouter_api_key_here":
-            raise ValueError("OPENROUTER_API_KEY not configured in .env")
+            raise ValueError("OPENROUTER_API_KEY not configured")
 
         self.models = FREE_MODELS
         self.current_model_index = 0
