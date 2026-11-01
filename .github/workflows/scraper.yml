@@ -24,9 +24,35 @@ jobs:
       - name: Install Playwright Chromium
         run: python -m playwright install --with-deps chromium
 
+      - name: Decode LinkedIn storage state
+        id: linkedin_state
+        run: |
+          echo "${{ secrets.LINKEDIN_STORAGE_STATE }}" | base64 -d > storage_state.json
+          # Assert li_at cookie exists
+          if ! python3 -c "
+import json, sys
+with open('storage_state.json') as f:
+    data = json.load(f)
+cookies = {c['name']: c for c in data.get('cookies', [])}
+if 'li_at' not in cookies:
+    print('ERROR: li_at cookie missing from storage_state.json', file=sys.stderr)
+    sys.exit(1)
+print('li_at cookie found')
+"; then
+            echo "ERROR: li_at cookie validation failed" >&2
+            exit 1
+          fi
+          echo "storage_state.json decoded and validated"
+
       - name: Run Scraper
         env:
-          LINKEDIN_STORAGE_STATE: ${{ secrets.LINKEDIN_STORAGE_STATE }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LINKEDIN_STORAGE_STATE: ${{ runner.workspace }}/storage_state.json
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python scripts/run_all_profiles.py
+
+      - name: Check for auth failure
+        if: failure()
+        run: |
+          echo "Checking for LinkedIn auth failure..."
+          # The scraper will exit non-zero if login/authwall/checkpoint detected

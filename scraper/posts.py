@@ -38,6 +38,13 @@ class LinkedInPostScraper:
 
     def search_posts(self, keywords: str, max_posts: int = 20, known_ids=()) -> list:
         posts = []
+        # Counters for summary
+        loaded = 0
+        parsed = 0
+        filtered_job_link = 0
+        filtered_easy_apply = 0
+        missing_permalink = 0
+        saved = 0
         encoded_keywords = keywords.replace(" ", "%20")
         url = f"https://www.linkedin.com/search/results/content/?keywords={encoded_keywords}&origin=GLOBAL_SEARCH_HEADER&datePosted=%5B%22past-24h%22%5D"
 
@@ -99,20 +106,26 @@ class LinkedInPostScraper:
                                     m_email = href.replace("mailto:", "").split("?")[0]
                                     if m_email not in mailto_links:
                                         mailto_links.append(m_email)
-                                if "/jobs/view/" in href or "/jobs/" in href:
+                                if "/jobs/view/" in href:
                                     is_job_listing = True
 
                         if is_job_listing:
-                            logger.info(f"Skipping dedicated job listing or /jobs/ link in card {idx}")
+                            filtered_job_link += 1
+                            logger.info(f"Skipping dedicated job listing (/jobs/view/) in card {idx}")
                             continue
 
-                        # Check for Easy Apply or job card specific controls
+                        # Check for Easy Apply or job card specific controls - RELAXED
                         lower_text = text.lower()
+                        easy_apply_detected = False
                         if "easy apply" in lower_text or "apply to this job" in lower_text:
                             # Verify if it's a dedicated job card rather than a normal feed post mentioning apply
                             if "about the job" in lower_text or "about the role" in lower_text or card.locator("button:has-text('Easy Apply')").count() > 0:
-                                logger.info(f"Skipping dedicated job card with application control in card {idx}")
-                                continue
+                                easy_apply_detected = True
+
+                        if easy_apply_detected:
+                            filtered_easy_apply += 1
+                            logger.info(f"Skipping dedicated job card with Easy Apply in card {idx}")
+                            continue
 
                         # Try to click "see more" / "more" to expand truncated text if practical
                         try:
@@ -188,9 +201,10 @@ class LinkedInPostScraper:
                                 except Exception:
                                     pass
 
-                            # If still no URL, warn and keep None (will be handled later)
+                            # If still no URL, warn but DON'T drop the post
                             if not post_url:
-                                logger.warning(f"Could not extract a valid permalink for post {post_id}. Setting post_url to None.")
+                                missing_permalink += 1
+                                logger.warning(f"Could not extract a valid permalink for post {post_id}. Saving with missing_permalink status.")
                         if not post_url:
                             logger.warning(f"Could not extract a valid permalink for post {post_id}. Setting post_url to None.")
 
@@ -250,10 +264,19 @@ class LinkedInPostScraper:
                             "full_text": text
                         }
                         posts.append(final_record)
+                        saved += 1
+                        parsed += 1
                     except Exception as e:
                         logger.warning(f"Error parsing feed post {idx}: {e}")
             finally:
                 browser.close()
+
+        # Print summary
+        logger.info(
+            f"SUMMARY: loaded={loaded}, parsed={parsed}, "
+            f"filtered_job_link={filtered_job_link}, filtered_easy_apply={filtered_easy_apply}, "
+            f"missing_permalink={missing_permalink}, saved={saved}"
+        )
         return posts
 
 def scrape_linkedin_posts(query: str, max_posts: int = 15, date_filter: str = "past-24h"):
