@@ -223,7 +223,7 @@ class LinkedInPostScraper:
                         # Build raw payload for Gemini
                         raw_payload = {
                             "source": "linkedin",
-                            "source_post_id": post_id,
+                            "external_id": post_id,
                             "post_url": post_url,
                             "author_name": author_name,
                             "author_profile_url": author_profile_url,
@@ -238,15 +238,15 @@ class LinkedInPostScraper:
 
                         final_record = {
                             "source": "linkedin",
-                            "source_post_id": post_id,
+                            "external_id": post_id,
                             "post_url": post_url or extracted.get("post_url"),
                             "author_name": author_name or extracted.get("author_name"),
                             "author_profile_url": author_profile_url or extracted.get("author_profile_url"),
                             "posted_at": extracted.get("posted_at"),
                             "search_keywords": keywords,
-                            "is_hiring_post": extracted.get("is_hiring_post", False),
+                            "status": "discovered" if not extracted.get("is_hiring_post", False) else "discovered",
                             "company": extracted.get("company"),
-                            "job_title": extracted.get("job_title"),
+                            "title": extracted.get("job_title"),
                             "location": extracted.get("location"),
                             "work_mode": extracted.get("work_mode"),
                             "employment_type": extracted.get("employment_type"),

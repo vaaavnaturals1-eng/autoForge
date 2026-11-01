@@ -1,0 +1,30 @@
+{
+  "name": "autoforge",
+  "version": "1.0.0",
+  "description": "Scraper (Playwright + Gemini extraction) runs as a tiny HTTP service; **n8n does all orchestration** on schedules; Postgres is the source of truth.",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/highrascal9098/autoForge.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/highrascal9098/autoForge/issues"
+  },
+  "homepage": "https://github.com/highrascal9098/autoForge#readme",
+  "dependencies": {
+    "@neon/config": "^1.10.0",
+    "@neon/env": "^1.6.8",
+    "@neondatabase/auth": "^0.6.0-beta",
+    "dotenv": "^18.0.9"
+  }
+}

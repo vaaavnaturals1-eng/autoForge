@@ -55,21 +55,34 @@ def save_jobs_to_db(jobs):
     
     query = """
     INSERT INTO jobs (
-        id, query, post_url, author_name, author_title,
-        content, posted_at_raw, discovered_at, status,
-        extracted_role, extracted_email
+        external_id, source, post_url, job_url, application_url,
+        title, company, location, work_mode, employment_type,
+        experience_requirement, salary, notice_period,
+        description, full_text, requirements, skills, contact_details,
+        author_name, recruiter_name, recruiter_profile_url, recruiter_email,
+        posted_at, search_keywords, status
     ) VALUES %s
-    ON CONFLICT (post_url) DO UPDATE SET
-        extracted_email = COALESCE(EXCLUDED.extracted_email, jobs.extracted_email),
-        extracted_role = COALESCE(EXCLUDED.extracted_role, jobs.extracted_role),
-        author_name = COALESCE(EXCLUDED.author_name, jobs.author_name)
+    ON CONFLICT (external_id) DO UPDATE SET
+        post_url = COALESCE(EXCLUDED.post_url, jobs.post_url),
+        title = COALESCE(EXCLUDED.title, jobs.title),
+        company = COALESCE(EXCLUDED.company, jobs.company),
+        location = COALESCE(EXCLUDED.location, jobs.location),
+        status = COALESCE(EXCLUDED.status, jobs.status),
+        scraped_at = now()
     """
     
     values = [
         (
-            j['id'], j['query'], j['post_url'], j.get('author_name'),
-            j.get('author_title'), j['content'], j.get('posted_at_raw', 'past-24h'),
-            'NOW()', 'discovered', j.get('extracted_role'), j.get('extracted_email')
+            j.get('external_id'), j.get('source', 'linkedin'), j.get('post_url'),
+            j.get('job_url'), j.get('application_url'),
+            j.get('title'), j.get('company'), j.get('location'),
+            j.get('work_mode'), j.get('employment_type'),
+            j.get('experience_requirement'), j.get('salary'), j.get('notice_period'),
+            j.get('description'), j.get('full_text'),
+            j.get('requirements', []), j.get('skills', []), j.get('contact_details', []),
+            j.get('author_name'), j.get('recruiter_name'), j.get('recruiter_profile_url'),
+            j.get('recruiter_email'), j.get('posted_at'), j.get('search_keywords'),
+            j.get('status', 'discovered')
         )
         for j in jobs
     ]

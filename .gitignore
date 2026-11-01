@@ -4,3 +4,5 @@ data/linkedin/storage_state.json
 seed/credentials.json
 __pycache__/
 *.pyc
+node_modules/
+.neon
