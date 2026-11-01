@@ -17,8 +17,14 @@ services:
       EXECUTIONS_DATA_PRUNE: "true"
       EXECUTIONS_DATA_MAX_AGE: "72"
       N8N_RUNNERS_ENABLED: "true"
-      # Neon Postgres for n8n internal database - connection string approach
+      # Neon Postgres for n8n internal database
       DB_TYPE: "postgresdb"
+      DB_POSTGRESDB_HOST: ${N8N_DB_HOST}
+      DB_POSTGRESDB_PORT: ${N8N_DB_PORT}
+      DB_POSTGRESDB_DATABASE: ${N8N_DB_NAME}
+      DB_POSTGRESDB_USER: ${N8N_DB_USER}
+      DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD}
+      DB_POSTGRESDB_SSLMODE: "require"
       DB_POSTGRESDB_CONNECTION_STRING: "postgresql://${N8N_DB_USER}:${N8N_DB_PASSWORD}@${N8N_DB_HOST}:${N8N_DB_PORT}/${N8N_DB_NAME}?sslmode=require&channel_binding=require"
       # Workflow env
       GEMINI_API_KEYS: ${GEMINI_API_KEYS}
