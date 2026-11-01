@@ -24,8 +24,7 @@ services:
       DB_POSTGRESDB_DATABASE: ${N8N_DB_NAME}
       DB_POSTGRESDB_USER: ${N8N_DB_USER}
       DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD}
-      DB_POSTGRESDB_SSLMODE: "require"
-      DB_POSTGRESDB_SSL: "true"
+      DB_POSTGRESDB_SSL: "require"
       # Workflow env
       GEMINI_API_KEYS: ${GEMINI_API_KEYS}
       AI_MODEL: ${AI_MODEL}
