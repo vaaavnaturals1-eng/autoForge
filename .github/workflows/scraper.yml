@@ -28,21 +28,7 @@ jobs:
         id: linkedin_state
         run: |
           echo "${{ secrets.LINKEDIN_STORAGE_STATE }}" | base64 -d > storage_state.json
-          # Assert li_at cookie exists
-          if ! python3 -c "
-import json, sys
-with open('storage_state.json') as f:
-    data = json.load(f)
-cookies = {c['name']: c for c in data.get('cookies', [])}
-if 'li_at' not in cookies:
-    print('ERROR: li_at cookie missing from storage_state.json', file=sys.stderr)
-    sys.exit(1)
-print('li_at cookie found')
-"; then
-            echo "ERROR: li_at cookie validation failed" >&2
-            exit 1
-          fi
-          echo "storage_state.json decoded and validated"
+          python3 validate_session.py
 
       - name: Run Scraper
         env:
