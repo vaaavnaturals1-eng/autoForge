@@ -1,9 +1,10 @@
 import os
 import json
 import logging
+import time
 from pathlib import Path
 from dotenv import load_dotenv
-from google import genai
+import requests
 
 # Load .env relative to project root (parent of scraper/)
 project_root = Path(__file__).resolve().parent.parent
@@ -12,72 +13,126 @@ load_dotenv(dotenv_path=dotenv_path)
 
 logger = logging.getLogger(__name__)
 
+# Free OpenRouter models
+FREE_MODELS = [
+    "nvidia/nemotron-3-ultra:free",
+    "meta-llama/llama-3.1-70b-instruct:free",
+    "microsoft/phi-3-medium-128k-instruct:free",
+    "google/gemma-2-9b-it:free",
+    "mistralai/mistral-7b-instruct:free",
+]
+
 # Startup diagnostic
 logger.info(f".env file found: {dotenv_path.exists()}")
-keys = [k for k in ["GEMINI_API_KEY"] + [f"GEMINI_API_KEY_{i}" for i in range(2, 11)] if os.getenv(k)]
-# Check for batch keys
-if os.getenv("GEMINI_API_KEYS"):
-    keys.append("GEMINI_API_KEYS")
-logger.info(f"Number of Gemini API key configurations loaded: {len(keys)}")
-logger.info(f"Selected model: {os.getenv('AI_MODEL', 'gemini-1.5-flash')}")
 
-class GeminiKeyManager:
+
+class OpenRouterKeyManager:
     def __init__(self):
-        self.keys = []
-        primary = os.getenv("GEMINI_API_KEY")
-        if primary and primary != "your_gemini_api_key_here":
-            self.keys.append(primary)
+        self.api_key = os.getenv("OPENROUTER_API_KEY")
+        if not self.api_key or self.api_key == "your_openrouter_api_key_here":
+            raise ValueError("OPENROUTER_API_KEY not configured in .env")
 
-        for i in range(2, 11):
-            key = os.getenv(f"GEMINI_API_KEY_{i}")
-            if key and key != "your_gemini_api_key_here":
-                self.keys.append(key)
+        self.models = FREE_MODELS
+        self.current_model_index = 0
+        self.current_model = self.models[self.current_model_index]
 
-        batch_keys = os.getenv("GEMINI_API_KEYS", "")
-        if batch_keys:
-            for k in batch_keys.split(","):
-                k = k.strip()
-                if k and k not in self.keys and k != "your_gemini_api_key_here":
-                    self.keys.append(k)
+        self.session = requests.Session()
+        self.session.headers.update({
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://github.com/highrascal9098/autoForge",
+            "X-Title": "AutoForge Job Scraper"
+        })
 
-        self.current_index = 0
-        logger.info(f"Initialized GeminiKeyManager with {len(self.keys)} usable API key(s).")
+        logger.info(f"Initialized OpenRouterKeyManager with {len(self.models)} free model(s).")
+        logger.info(f"Starting model: {self.current_model}")
 
-    def get_client(self):
-        if not self.keys:
-            raise ValueError("No Gemini API keys configured.")
-        key = self.keys[self.current_index]
-        return genai.Client(api_key=key)
-
-    def rotate_key(self):
-        if len(self.keys) > 1:
-            self.current_index = (self.current_index + 1) % len(self.keys)
-            logger.warning(f"Rotating to Gemini API key index {self.current_index}.")
+    def rotate_model(self):
+        if len(self.models) > 1:
+            self.current_model_index = (self.current_model_index + 1) % len(self.models)
+            self.current_model = self.models[self.current_model_index]
+            logger.warning(f"Rotating to OpenRouter model: {self.current_model}")
 
     def generate_content_with_retry(self, prompt: str, max_retries: int = 3):
         """
-        Attempts content generation with key rotation on rate limits or errors using google.genai.
+        Attempts content generation with model rotation on rate limits or errors using OpenRouter.
         """
         retries = 0
-        model_name = os.getenv("AI_MODEL", "gemini-1.5-flash")
-        while retries < max_retries * max(1, len(self.keys)):
-            try:
-                client = self.get_client()
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                )
-                return response
-            except Exception as e:
-                error_str = str(e).lower()
-                logger.warning(f"Gemini generation error with key index {self.current_index}: {e}")
-                if "429" in error_str or "quota" in error_str or "resourceexhausted" in error_str or "rate limit" in error_str:
-                    self.rotate_key()
-                else:
-                    self.rotate_key()
-                retries += 1
+        max_total_retries = max_retries * len(self.models)
 
-        raise RuntimeError("All Gemini API keys exhausted or failed during content generation.")
+        while retries < max_total_retries:
+            try:
+                payload = {
+                    "model": self.current_model,
+                    "messages": [
+                        {"role": "user", "content": prompt}
+                    ],
+                    "temperature": 0.3,
+                    "max_tokens": 4000,
+                }
+
+                response = self.session.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    json=payload,
+                    timeout=60
+                )
+
+                if response.status_code == 429:
+                    logger.warning(f"Rate limited on model {self.current_model}, rotating...")
+                    self.rotate_model()
+                    retries += 1
+                    time.sleep(2)
+                    continue
+
+                response.raise_for_status()
+                data = response.json()
+
+                if "choices" not in data or not data["choices"]:
+                    raise RuntimeError(f"Unexpected response format: {data}")
+
+                content = data["choices"][0]["message"]["content"]
+
+                # Create a response-like object compatible with the existing interface
+                class Response:
+                    def __init__(self, text):
+                        self.text = text
+
+                return Response(content.strip())
+
+            except requests.exceptions.Timeout:
+                logger.warning(f"Timeout on model {self.current_model}, rotating...")
+                self.rotate_model()
+                retries += 1
+                time.sleep(2)
+                continue
+            except requests.exceptions.RequestException as e:
+                error_str = str(e).lower()
+                logger.warning(f"OpenRouter error on model {self.current_model}: {e}")
+                if "429" in str(e) or "rate limit" in error_str or "quota" in error_str:
+                    self.rotate_model()
+                else:
+                    self.rotate_model()
+                retries += 1
+                time.sleep(2)
+                continue
+            except Exception as e:
+                logger.warning(f"OpenRouter generation error with model {self.current_model}: {e}")
+                self.rotate_model()
+                retries += 1
+                time.sleep(2)
+                continue
+
+        raise RuntimeError("All OpenRouter free models exhausted or failed during content generation.")
+
+    def rotate_model(self):
+        if len(self.models) > 1:
+            self.current_model_index = (self.current_model_index + 1) % len(self.models)
+            self.current_model = self.models[self.current_model_index]
+            logger.warning(f"Rotating to OpenRouter model: {self.current_model}")
+
 
 # Global instance
-gemini_client = GeminiKeyManager()
+openrouter_client = OpenRouterKeyManager()
+
+# Alias for backward compatibility with extractor.py
+gemini_client = openrouter_client
