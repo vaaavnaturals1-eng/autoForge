@@ -131,8 +131,28 @@ class OpenRouterKeyManager:
             logger.warning(f"Rotating to OpenRouter model: {self.current_model}")
 
 
-# Global instance
-openrouter_client = OpenRouterKeyManager()
+# Global instance - lazy initialization
+_openrouter_client = None
+_gemini_client = None
 
-# Alias for backward compatibility with extractor.py
-gemini_client = openrouter_client
+def get_openrouter_client():
+    """Get or create the OpenRouter client (lazy initialization)."""
+    global _openrouter_client
+    if _openrouter_client is None:
+        _openrouter_client = OpenRouterKeyManager()
+    return _openrouter_client
+
+def get_gemini_client():
+    """Get or create the Gemini client alias (lazy initialization)."""
+    global _gemini_client
+    if _gemini_client is None:
+        _gemini_client = get_openrouter_client()
+    return _gemini_client
+
+# Backward compatibility - these will initialize on first access
+class _LazyClient:
+    def __getattr__(self, name):
+        return getattr(get_openrouter_client(), name)
+
+openrouter_client = _LazyClient()
+gemini_client = _LazyClient()
