@@ -4,26 +4,31 @@
   "active": true,
   "nodes": [
     {
-      "parameters": {
-        "mailbox": "INBOX",
-        "postProcessAction": "nothing",
-        "options": {}
-      },
-      "id": "9ef90cf7-f966-51a3-9b68-f8e4fcbcc40c",
-      "name": "New email",
-      "type": "n8n-nodes-base.emailReadImap",
-      "typeVersion": 2,
-      "position": [
-        0,
-        0
-      ],
-      "credentials": {
-        "imap": {
-          "id": "afImap",
-          "name": "AutoForge Gmail IMAP"
-        }
-      }
-    },
+          "parameters": {
+            "mailbox": "INBOX",
+            "postProcessAction": "nothing",
+            "options": {
+              "idleTimeout": 300,
+              "reconnect": true,
+              "maxRetries": 5,
+              "retryDelay": 30000
+            }
+          },
+          "id": "9ef90cf7-f966-51a3-9b68-f8e4fcbcc40c",
+          "name": "New email",
+          "type": "n8n-nodes-base.emailReadImap",
+          "typeVersion": 2,
+          "position": [
+            0,
+            0
+          ],
+          "credentials": {
+            "imap": {
+              "id": "afImap",
+              "name": "AutoForge Gmail IMAP"
+            }
+          }
+        },
     {
       "parameters": {
         "jsCode": "const f = $json.from;\nconst raw = typeof f === 'string' ? f : (f?.value?.[0]?.address || f?.text || '');\nconst m = String(raw).match(/[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+/);\nconst email = m ? m[0].toLowerCase() : '';\nconst text = String($json.text || $json.textPlain || '').split(/\\n\\s*On .{5,120} wrote:/)[0].slice(0, 2000);\nif (!email || email === ($env.GMAIL_USER || '').toLowerCase() || /mailer-daemon|postmaster|no-?reply/.test(email)) return [];\nreturn [{ json: { email, text, subject: $json.subject || '' } }];"

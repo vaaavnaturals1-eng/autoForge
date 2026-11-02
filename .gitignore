@@ -2,6 +2,7 @@
 .env
 data/linkedin/storage_state.json
 seed/credentials.json
+SECRETS.md
 __pycache__/
 *.pyc
 node_modules/

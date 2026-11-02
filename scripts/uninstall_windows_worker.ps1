@@ -1,23 +1,23 @@
 <#
 .SYNOPSIS
-    Uninstalls the AutoForge Windows Worker scheduled task.
+    Uninstalls the AutoForge Windows Worker and n8n scheduled tasks.
 
 .DESCRIPTION
-    Removes the Windows Task Scheduler task created by install_windows_worker.ps1.
+    Removes the Windows Task Scheduler tasks created by install_windows_worker.ps1.
 
-.PARAMETER TaskName
-    Name of the scheduled task to remove. Default: "AutoForgeWindowsWorker".
+.PARAMETER TaskNames
+    Names of the scheduled tasks to remove. Default: "AutoForgeWindowsWorker", "AutoForge-n8n".
 
 .EXAMPLE
     .\scripts\uninstall_windows_worker.ps1
 
 .EXAMPLE
-    .\scripts\uninstall_windows_worker.ps1 -TaskName "MyCustomTaskName"
+    .\scripts\uninstall_windows_worker.ps1 -TaskNames "AutoForgeWindowsWorker", "AutoForge-n8n"
 #>
 
 param(
     [Parameter(Mandatory=$false)]
-    [string]$TaskName = "AutoForgeWindowsWorker"
+    [string[]]$TaskNames = @("AutoForgeWindowsWorker", "AutoForge-n8n")
 )
 
 # Require admin
@@ -26,11 +26,20 @@ if (-NOT ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     exit 1
 }
 
-try {
-    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
-    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-    Write-Host "✅ Successfully uninstalled scheduled task: $TaskName"
-} catch {
-    Write-Warning "Task '$TaskName' not found or already removed."
-    exit 0
+$removed = 0
+foreach ($taskName in $TaskNames) {
+    try {
+        $task = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+        Write-Host "✅ Successfully uninstalled scheduled task: $taskName"
+        $removed++
+    } catch {
+        Write-Warning "Task '$taskName' not found or already removed."
+    }
+}
+
+if ($removed -gt 0) {
+    Write-Host "✅ Uninstalled $removed AutoForge task(s)"
+} else {
+    Write-Host "No AutoForge tasks found to remove"
 }

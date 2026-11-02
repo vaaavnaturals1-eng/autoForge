@@ -89,6 +89,22 @@ Write-Host "  Args: $($Args -join ' ')"
 Write-Host "  Working Dir: $RepoPath"
 Write-Host ""
 
+# Load .env file if exists
+$EnvFile = Join-Path $RepoPath ".env"
+if (Test-Path $EnvFile) {
+    Write-Host "Loading environment from $EnvFile"
+    $envContent = Get-Content $EnvFile -Raw
+    foreach ($line in $envContent -split "`n") {
+        $line = $line.Trim()
+        if ($line -and -not $line.StartsWith("#")) {
+            $parts = $line -split "=", 2
+            if ($parts.Count -eq 2) {
+                $env:$parts[0] = $parts[1].Trim('"')
+            }
+        }
+    }
+}
+
 # Run worker
 $ExitCode = 0
 try {

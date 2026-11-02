@@ -1,13 +1,14 @@
 <#
 .SYNOPSIS
-    Installs AutoForge Windows Worker as a scheduled task.
+    Installs AutoForge Windows Worker and n8n as scheduled tasks.
 
 .DESCRIPTION
-    Creates a Windows Task Scheduler task that runs the AutoForge worker daily at 8:00 AM IST.
-    The task runs using the existing Python virtual environment and captures logs.
+    Creates two Windows Task Scheduler tasks:
+    1. AutoForge-n8n: Runs at user logon to start Docker Desktop and n8n container
+    2. AutoForgeWindowsWorker: Runs daily at 8:00 AM IST to scrape LinkedIn and feed Neon DB
 
 .PARAMETER ScheduleTime
-    Time to run the task daily (24-hour format). Default: "08:00" (8 AM IST).
+    Time to run the worker daily (24-hour format). Default: "08:00" (8 AM IST).
 
 .PARAMETER PythonPath
     Path to Python executable in the virtual environment. 
@@ -27,7 +28,8 @@
 
 .NOTES
     - Requires Administrator privileges to register the scheduled task.
-    - The task runs whether user is logged on or not (with stored credentials).
+    - Docker Desktop must be installed and configured to start on login.
+    - The n8n task runs at user logon with highest privileges.
     - Configure Windows power settings to prevent sleep during scheduled time.
 #>
 
@@ -75,15 +77,76 @@ if (-not (Test-Path $WorkerScript)) {
     exit 1
 }
 
+$ComposeFile = Join-Path $RepoPath "docker-compose.yml"
+if (-not (Test-Path $ComposeFile)) {
+    Write-Error "docker-compose.yml not found at $ComposeFile"
+    exit 1
+}
+
 # Create log directory
 New-Item -ItemType Directory -Force -Path $LogPath | Out-Null
 
-# Task configuration
-$TaskName = "AutoForgeWindowsWorker"
-$TaskDescription = "AutoForge LinkedIn Scraping Worker - Runs daily to discover jobs and feed Neon DB"
-$TaskAction = New-ScheduledTaskAction -Execute $PythonPath -Argument "`"$WorkerScript`"" -WorkingDirectory $RepoPath
-$TaskTrigger = New-ScheduledTaskTrigger -Daily -At $ScheduleTime
-$TaskSettings = New-ScheduledTaskSettingsSet `
+# ============================================================================
+# Task 1: AutoForge-n8n (runs at logon to start Docker Desktop and n8n)
+# ============================================================================
+$N8nTaskName = "AutoForge-n8n"
+$N8nTaskDescription = "AutoForge n8n - Starts Docker Desktop and n8n container at user logon"
+
+# Action: Start Docker Desktop (if not running) then docker compose up -d n8n
+$N8nScriptBlock = @"
+$ErrorActionPreference = 'Stop'
+# Ensure Docker Desktop is running
+$dockerProcess = Get-Process -Name 'Docker Desktop' -ErrorAction SilentlyContinue
+if (-not $dockerProcess) {
+    Write-Host "Starting Docker Desktop..."
+    Start-Process "C:\Program Files\Docker\Docker\Docker Desktop.exe" -WindowStyle Hidden
+    # Wait for Docker to be ready
+    $timeout = 120
+    $elapsed = 0
+    while ($elapsed -lt $timeout) {
+        try {
+            docker version --format '{{.Server.Version}}' 2>$null
+            if ($LASTEXITCODE -eq 0) { break }
+        } catch { }
+        Start-Sleep -Seconds 5
+        $elapsed += 5
+    }
+}
+# Start n8n via docker compose
+cd $RepoPath
+docker compose up -d n8n
+Write-Host "n8n started successfully"
+"@
+
+$N8nTaskAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -Command $N8nScriptBlock" -WorkingDirectory $RepoPath
+$N8nTaskTrigger = New-ScheduledTaskTrigger -AtLogOn
+$N8nTaskSettings = New-ScheduledTaskSettingsSet `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -StartWhenAvailable `
+    -RunOnlyIfNetworkAvailable `
+    -MultipleInstancesPolicy IgnoreNew `
+    -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+
+$N8nTaskPrincipal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
+
+# ============================================================================
+# Task 2: AutoForgeWindowsWorker (runs daily at 8 AM IST)
+# ============================================================================
+$WorkerTaskName = "AutoForgeWindowsWorker"
+$WorkerTaskDescription = "AutoForge LinkedIn Scraping Worker - Runs daily to discover jobs and feed Neon DB"
+
+if (-not $PythonPath) {
+    $PythonPath = Join-Path $RepoPath ".venv\Scripts\python.exe"
+    if (-not (Test-Path $PythonPath)) {
+        Write-Error "Python not found at $PythonPath. Specify -PythonPath parameter."
+        exit 1
+    }
+}
+
+$WorkerTaskAction = New-ScheduledTaskAction -Execute $PythonPath -Argument "`"$WorkerScript`"" -WorkingDirectory $RepoPath
+$WorkerTaskTrigger = New-ScheduledTaskTrigger -Daily -At $ScheduleTime
+$WorkerTaskSettings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `
@@ -93,43 +156,63 @@ $TaskSettings = New-ScheduledTaskSettingsSet `
     -RestartCount 3 `
     -RestartInterval (New-TimeSpan -Minutes 10)
 
-# Principal: Run whether user is logged on or not (requires stored credentials)
-$TaskPrincipal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+$WorkerTaskPrincipal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
 
-# Register task
+# Register tasks
 try {
-    # Remove existing task if present
-    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-        Write-Host "Removed existing task: $TaskName"
+    # Remove existing tasks if present
+    foreach ($taskName in @($N8nTaskName, $WorkerTaskName)) {
+        if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+            Write-Host "Removed existing task: $taskName"
+        }
     }
-    
+
     Register-ScheduledTask `
-        -TaskName $TaskName `
-        -Description $TaskDescription `
-        -Action $TaskAction `
-        -Trigger $TaskTrigger `
-        -Settings $TaskSettings `
-        -Principal $TaskPrincipal `
+        -TaskName $N8nTaskName `
+        -Description $N8nTaskDescription `
+        -Action $N8nTaskAction `
+        -Trigger $N8nTaskTrigger `
+        -Settings $N8nTaskSettings `
+        -Principal $N8nTaskPrincipal `
         -Force
-    
-    Write-Host "✅ Successfully installed AutoForge Windows Worker as scheduled task: $TaskName"
-    Write-Host "   Schedule: Daily at $ScheduleTime"
+
+    Register-ScheduledTask `
+        -TaskName $WorkerTaskName `
+        -Description $WorkerTaskDescription `
+        -Action $WorkerTaskAction `
+        -Trigger $WorkerTaskTrigger `
+        -Settings $WorkerTaskSettings `
+        -Principal $WorkerTaskPrincipal `
+        -Force
+
+    Write-Host "✅ Successfully installed AutoForge tasks:"
+    Write-Host "   1. $N8nTaskName - Runs at user logon (starts Docker Desktop + n8n)"
+    Write-Host "   2. $WorkerTaskName - Runs daily at $ScheduleTime (scrapes LinkedIn)"
+    Write-Host ""
+    Write-Host "Configuration:"
+    Write-Host "   Repo: $RepoPath"
     Write-Host "   Python: $PythonPath"
-    Write-Host "   Script: $WorkerScript"
-    Write-Host "   Working Dir: $RepoPath"
+    Write-Host "   Worker Script: $WorkerScript"
+    Write-Host "   Docker Compose: $ComposeFile"
     Write-Host "   Logs: $LogPath"
     Write-Host ""
-    Write-Host "To test run manually:"
-    Write-Host "  Start-ScheduledTask -TaskName $TaskName"
+    Write-Host "To test n8n startup manually:"
+    Write-Host "  Start-ScheduledTask -TaskName $N8nTaskName"
+    Write-Host ""
+    Write-Host "To test worker manually:"
+    Write-Host "  Start-ScheduledTask -TaskName $WorkerTaskName"
     Write-Host ""
     Write-Host "To view task history:"
-    Write-Host "  Get-ScheduledTaskInfo -TaskName $TaskName"
+    Write-Host "  Get-ScheduledTaskInfo -TaskName $N8nTaskName"
+    Write-Host "  Get-ScheduledTaskInfo -TaskName $WorkerTaskName"
     Write-Host ""
     Write-Host "⚠️  IMPORTANT: Configure Windows Power Settings:"
     Write-Host "   - Prevent sleep during scheduled time"
     Write-Host "   - Or enable 'Wake the computer to run this task' in task conditions"
-    
+    Write-Host ""
+    Write-Host "⚠️  Ensure Docker Desktop is set to 'Start Docker Desktop when you log in' (Settings > General)"
+
 } catch {
     Write-Error "Failed to register scheduled task: $_"
     exit 1

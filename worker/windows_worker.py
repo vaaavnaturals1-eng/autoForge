@@ -67,7 +67,7 @@ class WorkerConfig:
     gemini_api_keys: str = os.getenv("GEMINI_API_KEYS", "")
     
     # n8n Webhook
-    n8n_webhook_url: str = os.getenv("N8N_WEBHOOK_URL", "")
+    n8n_webhook_url: str = os.getenv("N8N_WEBHOOK_URL", "http://localhost:5678/webhook/trigger-discovery")
     n8n_webhook_secret: str = os.getenv("N8N_WEBHOOK_SECRET", "")
     
     # Scraper settings
@@ -95,8 +95,7 @@ class WorkerConfig:
             errors.append("Either OPENROUTER_API_KEY or GEMINI_API_KEYS is required")
         if not self.n8n_webhook_url:
             errors.append("N8N_WEBHOOK_URL is required for n8n notifications")
-        if not self.n8n_webhook_secret:
-            errors.append("N8N_WEBHOOK_SECRET is required for webhook auth")
+        # N8N_WEBHOOK_SECRET is optional for local testing
         return errors
 
 
@@ -335,8 +334,9 @@ class N8nNotifier:
         
         headers = {
             "Content-Type": "application/json",
-            "X-Webhook-Secret": self.webhook_secret
         }
+        if self.webhook_secret:
+            headers["X-Webhook-Secret"] = self.webhook_secret
         
         for attempt in range(3):
             try:
