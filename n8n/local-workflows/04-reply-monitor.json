@@ -1,0 +1,308 @@
+{
+  "id": "afRepliesLocal",
+  "name": "AutoForge Local 4 - Reply Monitor (IMAP Push)",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "mailbox": "INBOX",
+        "postProcessAction": "nothing",
+        "options": {
+          "idleTimeout": 300,
+          "reconnect": true,
+          "maxRetries": 5,
+          "retryDelay": 30000
+        }
+      },
+      "id": "new-email",
+      "name": "New Email (IMAP Push)",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "credentials": {
+        "imap": {
+          "id": "afImap",
+          "name": "AutoForge Gmail IMAP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const f = $json.from;\nconst raw = typeof f === 'string' ? f : (f?.value?.[0]?.address || f?.text || '');\nconst m = String(raw).match(/[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+/);\nconst email = m ? m[0].toLowerCase() : '';\nconst text = String($json.text || $json.textPlain || '').split(/\n\\s*On .{5,120} wrote:/)[0].slice(0, 2000);\nif (!email || email === ($env.GMAIL_USER || '').toLowerCase() || /mailer-daemon|postmaster|no-?reply/.test(email)) return [];\nreturn [{ json: { email, text, subject: $json.subject || '' } }];"
+      },
+      "id": "parse-sender",
+      "name": "Parse Sender",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id FROM outreach WHERE lower(recruiter_email) = $1 AND status IN ('sent', 'replied') ORDER BY sent_at DESC LIMIT 1",
+        "options": {
+          "queryReplacement": "={{ [ $json.email ] }}"
+        }
+      },
+      "id": "find-outreach",
+      "name": "Find Outreach",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        480,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "afPostgres",
+          "name": "AutoForge Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "if (!$json.id) return [];\nconst keys = $env.GEMINI_API_KEYS.split(',').map(s => s.trim()).filter(Boolean);\nconst key = keys[Math.floor(Math.random() * keys.length)];\nconst m = $('Parse Sender').item.json;\nconst prompt = `Classify this reply to a job-outreach email. Sentiment must be one of: positive, neutral, negative, unsubscribe, interview_request, screening_request.\nSubject: ${m.subject}\nReply: ${m.text}\nReturn JSON only: {\"sentiment\": \"...\"}`;\nreturn { json: { outreach_id: $json.id, key, body: { contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0.3 } } } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "build-classify-prompt",
+      "name": "Build Classify Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $env.AI_MODEL || 'gemini-2.5-flash' }}:generateContent",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-goog-api-key",
+              "value": "={{ $json.key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 2000
+            }
+          }
+        }
+      },
+      "id": "gemini-classify",
+      "name": "Gemini Classify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $json.candidates?.[0]?.content?.parts?.[0]?.text || '{}';\nlet r; try { r = JSON.parse(raw.replace(/^```json|```$/g, '').trim()); } catch (e) { r = null; }\nconst ok = ['positive','neutral','negative','unsubscribe','interview_request','screening_request'];\nconst m = $('Parse Sender').item.json;\nconst sentiment = ok.includes(r?.sentiment) ? r.sentiment : 'neutral';\nreturn { json: { sentiment, email: m.email, params: [$('Build Classify Prompt').item.json.outreach_id, m.email, m.text, sentiment] } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "parse-sentiment",
+      "name": "Parse Sentiment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH r AS (INSERT INTO replies (outreach_id, sender_email, reply_text, sentiment) VALUES ($1, $2, $3, $4) RETURNING outreach_id)\nUPDATE outreach SET status = 'replied' WHERE id = (SELECT outreach_id FROM r)",
+        "options": {
+          "queryReplacement": "={{ $('Parse Sentiment').item.json.params }}"
+        }
+      },
+      "id": "save-reply",
+      "name": "Save Reply & Update Outreach",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1440,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "afPostgres",
+          "name": "AutoForge Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "s",
+              "leftValue": "={{ $('Parse Sentiment').item.json.sentiment }}",
+              "rightValue": "^(positive|interview_request|screening_request)$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "worth-a-look",
+      "name": "Worth a Look?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1680,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.GMAIL_USER }}",
+        "toEmail": "={{ $env.GMAIL_USER }}",
+        "subject": "=AutoForge Local: {{ $('Parse Sentiment').item.json.sentiment }} from {{ $('Parse Sentiment').item.json.email }}",
+        "emailFormat": "text",
+        "text": "={{ $('Parse Sender').item.json.text }}",
+        "options": {}
+      },
+      "id": "notify-me",
+      "name": "Notify Me (Positive/Interview)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1920,
+        -80
+      ],
+      "credentials": {
+        "smtp": {
+          "id": "afSmtp",
+          "name": "AutoForge Gmail SMTP"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "New Email (IMAP Push)": {
+      "main": [
+        [
+          {
+            "node": "Parse Sender",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Sender": {
+      "main": [
+        [
+          {
+            "node": "Find Outreach",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Outreach": {
+      "main": [
+        [
+          {
+            "node": "Build Classify Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Classify Prompt": {
+      "main": [
+        [
+          {
+            "node": "Gemini Classify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Classify": {
+      "main": [
+        [
+          {
+            "node": "Parse Sentiment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Sentiment": {
+      "main": [
+        [
+          {
+            "node": "Save Reply & Update Outreach",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Reply & Update Outreach": {
+      "main": [
+        [
+          {
+            "node": "Worth a Look?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Worth a Look?": {
+      "main": [
+        [
+          {
+            "node": "Notify Me (Positive/Interview)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "afErrorNotifyLocal"
+  }
+}

@@ -1,0 +1,221 @@
+{
+  "id": "afErrorNotifyLocal",
+  "name": "AutoForge Local - Error alert (throttled)",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const error = $json.execution.error.message;\nconst workflow = $json.workflow.name;\nconst node = $json.execution.lastNodeExecuted;\nconst errorSignature = `${workflow}|${node}|${error}`;\n\nlet hash = 0;\nfor (let i = 0; i < errorSignature.length; i++) {\n  hash = ((hash << 5) - hash) + errorSignature.charCodeAt(i);\n  hash |= 0;\n}\nconst errorHash = Math.abs(hash).toString(16);\n\nreturn [{ json: { errorHash, errorSignature, workflow, node, error, timestamp: new Date().toISOString() } }];"
+      },
+      "id": "calc-hash",
+      "name": "Calculate Error Hash",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 0]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM system_health WHERE task_name = $1",
+        "options": {
+          "queryReplacement": "={{ [ $json.errorHash ] }}"
+        }
+      },
+      "id": "check-error-state",
+      "name": "Check Error State",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [480, 0],
+      "credentials": {
+        "postgres": {
+          "id": "afPostgres",
+          "name": "AutoForge Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "first-error",
+              "leftValue": "={{ $json.length === 0 }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equal" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "is-first-error",
+      "name": "Is First Error?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [720, -80]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "recovery",
+              "leftValue": "={{ $json[0].status === 'error' && $json.workflow !== $json[0].details }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equal" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "is-recovery",
+      "name": "Is Recovery?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [720, 80]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO system_health (task_name, status, details, last_run_at) VALUES ($1, 'error', $2, now()) ON CONFLICT (task_name) DO UPDATE SET status = 'error', details = $2, last_run_at = now()",
+        "options": {
+          "queryReplacement": "={{ [ $json.errorHash, $json.errorSignature ] }}"
+        }
+      },
+      "id": "log-error",
+      "name": "Log Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [960, -80],
+      "credentials": {
+        "postgres": {
+          "id": "afPostgres",
+          "name": "AutoForge Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE system_health SET status = 'recovered', details = $2 WHERE task_name = $1",
+        "options": {
+          "queryReplacement": "={{ [ $json.errorHash, $json.errorSignature ] }}"
+        }
+      },
+      "id": "log-recovery",
+      "name": "Log Recovery",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [960, 80],
+      "credentials": {
+        "postgres": {
+          "id": "afPostgres",
+          "name": "AutoForge Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.GMAIL_USER }}",
+        "toEmail": "={{ $env.GMAIL_USER }}",
+        "subject": "=AutoForge LOCAL ERROR: {{ $('Calculate Error Hash').item.json.workflow }}",
+        "emailFormat": "text",
+        "text": "=Workflow: {{ $('Calculate Error Hash').item.json.workflow }}\nNode: {{ $('Calculate Error Hash').item.json.node }}\nError: {{ $('Calculate Error Hash').item.json.error }}\nTime: {{ $('Calculate Error Hash').item.json.timestamp }}\n\nThis is the FIRST notification for this error. Subsequent identical errors will be suppressed.\n\nExecution URL: {{ $json.execution.url }}",
+        "options": {}
+      },
+      "id": "send-first-alert",
+      "name": "Send First Alert",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1200, -160],
+      "credentials": {
+        "smtp": {
+          "id": "afSmtp",
+          "name": "AutoForge Gmail SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.GMAIL_USER }}",
+        "toEmail": "={{ $env.GMAIL_USER }}",
+        "subject": "=AutoForge LOCAL RECOVERED: {{ $('Calculate Error Hash').item.json.workflow }}",
+        "emailFormat": "text",
+        "text": "=Workflow: {{ $('Calculate Error Hash').item.json.workflow }}\nPreviously failing node: {{ $('Calculate Error Hash').item.json.node }}\nPrevious error: {{ $('Calculate Error Hash').item.json.error }}\nRecovery time: {{ $('Calculate Error Hash').item.json.timestamp }}\n\nThe workflow has recovered and is now running successfully.",
+        "options": {}
+      },
+      "id": "send-recovery",
+      "name": "Send Recovery Alert",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1200, 160],
+      "credentials": {
+        "smtp": {
+          "id": "afSmtp",
+          "name": "AutoForge Gmail SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Suppressed - identical error already logged\nreturn [{ json: { suppressed: true, errorHash: $json.errorHash } }];"
+      },
+      "id": "suppress",
+      "name": "Suppress Duplicate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [960, 0]
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [[{ "node": "Calculate Error Hash", "type": "main", "index": 0 }]]
+    },
+    "Calculate Error Hash": {
+      "main": [[{ "node": "Check Error State", "type": "main", "index": 0 }]]
+    },
+    "Check Error State": {
+      "main": [[{ "node": "Is First Error?", "type": "main", "index": 0 }]]
+    },
+    "Is First Error?": {
+      "main": [
+        [{ "node": "Log Error", "type": "main", "index": 0 }],
+        [{ "node": "Is Recovery?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Is Recovery?": {
+      "main": [
+        [{ "node": "Log Recovery", "type": "main", "index": 0 }],
+        [{ "node": "Suppress Duplicate", "type": "main", "index": 0 }]
+      ]
+    },
+    "Log Error": {
+      "main": [[{ "node": "Send First Alert", "type": "main", "index": 0 }]]
+    },
+    "Log Recovery": {
+      "main": [[{ "node": "Send Recovery Alert", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

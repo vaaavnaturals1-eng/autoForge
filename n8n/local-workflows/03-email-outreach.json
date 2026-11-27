@@ -1,0 +1,364 @@
+{
+  "id": "afOutreachLocal",
+  "name": "AutoForge Local 3 - Email Outreach",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 9 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "schedule-draft",
+      "name": "Schedule: Draft (Mon-Fri 09:30)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {},
+      "id": "manual-draft",
+      "name": "Manual: Draft",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 160]
+    },
+    {
+      "parameters": {
+        "jsCode": "const fs = require('fs');\nconst profilePath = '/c/Users/dssri/Desktop/autoForge/profile/profile.json';\ntry {\n  const content = fs.readFileSync(profilePath, 'utf-8');\n  return [{ json: JSON.parse(content) }];\n} catch (e) {\n  return [{ json: { name: 'Candidate', title: 'SDET', summary: 'QA Automation Engineer', contact: { phone: '' } } }];\n}"
+      },
+      "id": "get-profile",
+      "name": "Get Profile",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 80]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT j.id, j.title, j.company, j.description, j.full_text, j.recruiter_name, j.author_name, j.recruiter_email FROM jobs j WHERE j.status = 'qualified' AND j.recruiter_email IS NOT NULL AND j.recruiter_email NOT ILIKE '%example.com' AND NOT EXISTS (SELECT 1 FROM outreach o WHERE o.job_id = j.id) AND NOT EXISTS (SELECT 1 FROM outreach o WHERE lower(o.recruiter_email) = lower(j.recruiter_email) AND o.created_at > now() - interval '30 days') ORDER BY j.match_score DESC NULLS LAST LIMIT {{ Number($env.DAILY_OUTREACH_LIMIT) || 25 }}",
+        "options": {}
+      },
+      "id": "eligible-jobs",
+      "name": "Eligible Jobs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [480, 80],
+      "credentials": {
+        "postgres": {
+          "id": "afPostgres",
+          "name": "AutoForge Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const keys = $env.GEMINI_API_KEYS.split(',').map(s => s.trim()).filter(Boolean);\nconst p = $('Get Profile').first().json;\nconst seen = new Set(); const out = [];\nfor (const { json: j } of $input.all()) {\n  if (seen.has(j.recruiter_email)) continue; seen.add(j.recruiter_email);\n  const key = keys[Math.floor(Math.random() * keys.length)];\n  const who = j.recruiter_name || j.author_name || 'the hiring team';\n  const prompt = `Write a short, professional outreach email (under 100 words, plain text, no placeholders) from ${p.name} to ${who} about this opening.\nCandidate: ${p.title}; ${p.summary}\nPhone: ${p.contact.phone}\nOpening: ${j.title} at ${j.company}. ${(j.description || j.full_text || '').slice(0, 1500)}\nHighlight the most relevant automation experience (Playwright, Cypress, TypeScript). Sign off with the candidate's name.\nReturn JSON only: {\"subject\": \"...\", \"body\": \"...\"}`;\n  out.push({ json: { id: j.id, email: j.recruiter_email, name: p.name, key, body: { contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0.3 } } } });\n}\nreturn out;",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "build-draft-prompt",
+      "name": "Build Draft Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 80]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $env.AI_MODEL || 'gemini-2.5-flash' }}:generateContent",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-goog-api-key",
+              "value": "={{ $json.key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 4000
+            }
+          }
+        }
+      },
+      "id": "gemini-draft",
+      "name": "Gemini Draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 80],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $json.candidates?.[0]?.content?.parts?.[0]?.text || '{}';\nlet r; try { r = JSON.parse(raw.replace(/^```json|```$/g, '').trim()); } catch (e) { r = null; }\nconst src = $('Build Draft Prompt').item.json;\nconst subject = r?.subject || 'Automation Engineering Role Inquiry';\nconst bodyText = r?.body || `Hi,\n\nI am interested in your open role. I bring strong Playwright and TypeScript expertise.\n\nBest,\n${src.name}`;\nreturn { json: { params: [src.id, src.email, subject, bodyText] } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "parse-draft",
+      "name": "Parse Draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1200, 80]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO outreach (job_id, recruiter_email, email_subject, email_body) VALUES ($1, $2, $3, $4) ON CONFLICT (job_id) DO NOTHING",
+        "options": {
+          "queryReplacement": "={{ $json.params }}"
+        }
+      },
+      "id": "save-draft",
+      "name": "Save Draft",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1440, 80],
+      "credentials": {
+        "postgres": {
+          "id": "afPostgres",
+          "name": "AutoForge Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 10 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "schedule-send",
+      "name": "Schedule: Send (Mon-Fri 10:00)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 400]
+    },
+    {
+      "parameters": {},
+      "id": "manual-send",
+      "name": "Manual: Send",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 560]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, recruiter_email, email_subject, email_body FROM outreach WHERE status = 'drafted' AND recruiter_email ~* '^[^@\\\\s]+@[^@\\\\s]+\\\\.[^@\\\\s]+$' ORDER BY id LIMIT GREATEST(0, {{ Number($env.DAILY_OUTREACH_LIMIT) || 25 }} - (SELECT count(*) FROM outreach WHERE sent_at > now() - interval '24 hours'))",
+        "options": {}
+      },
+      "id": "ready-to-send",
+      "name": "Ready to Send",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [240, 480],
+      "credentials": {
+        "postgres": {
+          "id": "afPostgres",
+          "name": "AutoForge Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "dry",
+              "leftValue": "={{ String($env.DRY_RUN).toLowerCase() }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "dry-run",
+      "name": "Dry Run?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [480, 480]
+    },
+    {
+      "parameters": {},
+      "id": "dry-run-noop",
+      "name": "Dry Run - Nothing Sent",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [720, 400]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "loop",
+      "name": "Loop",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [720, 560]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.GMAIL_USER }}",
+        "toEmail": "={{ $json.recruiter_email }}",
+        "subject": "={{ $json.email_subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.email_body }}",
+        "options": {}
+      },
+      "id": "send-email",
+      "name": "Send Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [960, 560],
+      "credentials": {
+        "smtp": {
+          "id": "afSmtp",
+          "name": "AutoForge Gmail SMTP"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE outreach SET status = 'sent', sent_at = now(), last_contacted_at = now() WHERE id = $1",
+        "options": {
+          "queryReplacement": "={{ [ $('Loop').item.json.id ] }}"
+        }
+      },
+      "id": "mark-sent",
+      "name": "Mark Sent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1200, 500],
+      "credentials": {
+        "postgres": {
+          "id": "afPostgres",
+          "name": "AutoForge Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE outreach SET status = 'failed' WHERE id = $1",
+        "options": {
+          "queryReplacement": "={{ [ $('Loop').item.json.id ] }}"
+        }
+      },
+      "id": "mark-failed",
+      "name": "Mark Failed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1200, 660],
+      "credentials": {
+        "postgres": {
+          "id": "afPostgres",
+          "name": "AutoForge Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": "={{ 30 + Math.floor(Math.random() * 60) }}",
+        "unit": "seconds"
+      },
+      "id": "wait",
+      "name": "Wait 30-90s",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1440, 560],
+      "webhookId": "f3d075cc-6660-5748-99fc-2cd3cb6eac36"
+    }
+  ],
+  "connections": {
+    "Schedule: Draft (Mon-Fri 09:30)": {
+      "main": [[{ "node": "Get Profile", "type": "main", "index": 0 }]]
+    },
+    "Manual: Draft": {
+      "main": [[{ "node": "Get Profile", "type": "main", "index": 0 }]]
+    },
+    "Get Profile": {
+      "main": [[{ "node": "Eligible Jobs", "type": "main", "index": 0 }]]
+    },
+    "Eligible Jobs": {
+      "main": [[{ "node": "Build Draft Prompt", "type": "main", "index": 0 }]]
+    },
+    "Build Draft Prompt": {
+      "main": [[{ "node": "Gemini Draft", "type": "main", "index": 0 }]]
+    },
+    "Gemini Draft": {
+      "main": [[{ "node": "Parse Draft", "type": "main", "index": 0 }]]
+    },
+    "Parse Draft": {
+      "main": [[{ "node": "Save Draft", "type": "main", "index": 0 }]]
+    },
+    "Schedule: Send (Mon-Fri 10:00)": {
+      "main": [[{ "node": "Ready to Send", "type": "main", "index": 0 }]]
+    },
+    "Manual: Send": {
+      "main": [[{ "node": "Ready to Send", "type": "main", "index": 0 }]]
+    },
+    "Ready to Send": {
+      "main": [[{ "node": "Dry Run?", "type": "main", "index": 0 }]]
+    },
+    "Dry Run?": {
+      "main": [
+        [{ "node": "Dry Run - Nothing Sent", "type": "main", "index": 0 }],
+        [{ "node": "Loop", "type": "main", "index": 0 }]
+      ]
+    },
+    "Loop": {
+      "main": [
+        [],
+        [{ "node": "Send Email", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send Email": {
+      "main": [
+        [{ "node": "Mark Sent", "type": "main", "index": 0 }],
+        [{ "node": "Mark Failed", "type": "main", "index": 0 }]
+      ]
+    },
+    "Mark Sent": {
+      "main": [[{ "node": "Wait 30-90s", "type": "main", "index": 0 }]]
+    },
+    "Mark Failed": {
+      "main": [[{ "node": "Wait 30-90s", "type": "main", "index": 0 }]]
+    },
+    "Wait 30-90s": {
+      "main": [[{ "node": "Loop", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "afErrorNotifyLocal"
+  }
+}

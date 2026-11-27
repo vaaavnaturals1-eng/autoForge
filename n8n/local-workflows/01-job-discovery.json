@@ -1,0 +1,185 @@
+{
+  "id": "afDiscoveryLocal",
+  "name": "AutoForge Local 1 - Job Discovery (LinkedIn Scraper)",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 */6 * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule",
+      "name": "Schedule (every 6h)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "trigger-discovery",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, -160],
+      "webhookId": "trigger-discovery"
+    },
+    {
+      "parameters": {},
+      "id": "manual-run",
+      "name": "Manual Run",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 160]
+    },
+    {
+      "parameters": {
+        "jsCode": "const fs = require('fs');\nconst path = require('path');\n\n// Read profile from local file\nconst profilePath = '/c/Users/dssri/Desktop/autoForge/profile/profile.json';\nlet queries = [];\ntry {\n  const content = fs.readFileSync(profilePath, 'utf-8');\n  const profile = JSON.parse(content);\n  queries = profile.search_queries || ['Playwright hiring'];\n  \n  // Add target roles as queries\n  const targetRoles = profile.preferences?.target_roles || [];\n  for (const role of targetRoles) {\n    const q = `${role} hiring`;\n    if (!queries.includes(q)) queries.push(q);\n  }\n  \n  // Add automation keywords\n  const extra = ['Playwright hiring', 'SDET hiring', 'Automation Engineer hiring'];\n  for (const kw of extra) {\n    if (!queries.includes(kw)) queries.push(kw);\n  }\n} catch (e) {\n  queries = ['Playwright hiring', 'SDET hiring', 'Automation Test Engineer hiring'];\n}\n\nreturn queries.map(q => ({ json: { query: q } }));"
+      },
+      "id": "get-profile",
+      "name": "Get Profile & Build Queries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 80]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT coalesce(array_agg(external_id), '{}') AS ids FROM jobs WHERE scraped_at > now() - interval '60 days'",
+        "options": {}
+      },
+      "id": "known-ids",
+      "name": "Known IDs (60 days)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [480, 80],
+      "credentials": {
+        "postgres": {
+          "id": "afPostgres",
+          "name": "AutoForge Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SCRAPER_URL }}/scrape",
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: $json.query, max_posts: 15, known_ids: $('Known IDs (60 days)').first().json.ids || [] }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "scrape-linkedin",
+      "name": "Call Local Scraper",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [720, 80],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 15000
+    },
+    {
+      "parameters": {
+        "jsCode": "const out = [];\nfor (const item of $input.all()) {\n  const jobs = item.json.jobs || [];\n  for (const j of jobs) {\n    out.push({ json: j });\n  }\n}\nreturn out;"
+      },
+      "id": "flatten-jobs",
+      "name": "Flatten Jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [960, 80]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO jobs (external_id, source, post_url, job_url, application_url, title, company, location, work_mode, employment_type, experience_requirement, salary, notice_period, description, full_text, requirements, skills, contact_details, author_name, recruiter_name, recruiter_profile_url, recruiter_email, posted_at, search_keywords, status, execution_id, scraped_at, screenshot_path, is_hiring_post) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb,$18::jsonb,$19,$20,$21,$22,$23,$24,$25,$26,now(),$27,$28) ON CONFLICT (external_id) DO UPDATE SET post_url = COALESCE(EXCLUDED.post_url, jobs.post_url), title = COALESCE(EXCLUDED.title, jobs.title), company = COALESCE(EXCLUDED.company, jobs.company), location = COALESCE(EXCLUDED.location, jobs.location), status = COALESCE(EXCLUDED.status, jobs.status), scraped_at = COALESCE(EXCLUDED.scraped_at, jobs.scraped_at), screenshot_path = COALESCE(EXCLUDED.screenshot_path, jobs.screenshot_path), is_hiring_post = COALESCE(EXCLUDED.is_hiring_post, jobs.is_hiring_post), execution_id = COALESCE(EXCLUDED.execution_id, jobs.execution_id)",
+        "options": {
+          "queryReplacement": "={{ $json.params }}"
+        }
+      },
+      "id": "save-jobs",
+      "name": "Save Jobs to Neon",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1200, 80],
+      "credentials": {
+        "postgres": {
+          "id": "afPostgres",
+          "name": "AutoForge Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO system_health (task_name, status, details) VALUES ('job-discovery-local', 'success', $1) ON CONFLICT (task_name) DO UPDATE SET last_run_at = now(), status = 'success', details = $1",
+        "options": {
+          "queryReplacement": "={{ [ $('Flatten Jobs').all().length + ' jobs scanned' ] }}"
+        }
+      },
+      "id": "record-health",
+      "name": "Record Health",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1440, 80],
+      "credentials": {
+        "postgres": {
+          "id": "afPostgres",
+          "name": "AutoForge Postgres"
+        }
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Schedule (every 6h)": {
+      "main": [[{ "node": "Get Profile & Build Queries", "type": "main", "index": 0 }]]
+    },
+    "Manual Run": {
+      "main": [[{ "node": "Get Profile & Build Queries", "type": "main", "index": 0 }]]
+    },
+    "Webhook Trigger": {
+      "main": [[{ "node": "Get Profile & Build Queries", "type": "main", "index": 0 }]]
+    },
+    "Get Profile & Build Queries": {
+      "main": [[{ "node": "Known IDs (60 days)", "type": "main", "index": 0 }]]
+    },
+    "Known IDs (60 days)": {
+      "main": [[{ "node": "Call Local Scraper", "type": "main", "index": 0 }]]
+    },
+    "Call Local Scraper": {
+      "main": [[{ "node": "Flatten Jobs", "type": "main", "index": 0 }]]
+    },
+    "Flatten Jobs": {
+      "main": [[{ "node": "Save Jobs to Neon", "type": "main", "index": 0 }]]
+    },
+    "Save Jobs to Neon": {
+      "main": [[{ "node": "Record Health", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "afErrorNotifyLocal"
+  }
+}

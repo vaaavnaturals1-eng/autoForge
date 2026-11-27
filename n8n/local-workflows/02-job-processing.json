@@ -1,0 +1,163 @@
+{
+  "id": "afProcessingLocal",
+  "name": "AutoForge Local 2 - Job Processing (Gemini Scoring)",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 */6 * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule",
+      "name": "Schedule (every 6h at :30)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {},
+      "id": "manual-run",
+      "name": "Manual Run",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 160]
+    },
+    {
+      "parameters": {
+        "jsCode": "const fs = require('fs');\nconst profilePath = '/c/Users/dssri/Desktop/autoForge/profile/profile.json';\ntry {\n  const content = fs.readFileSync(profilePath, 'utf-8');\n  return [{ json: JSON.parse(content) }];\n} catch (e) {\n  return [{ json: { name: 'Candidate', title: 'SDET', years_of_experience: 5, skills: ['Playwright', 'TypeScript', 'Cypress'], summary: 'QA Automation Engineer', preferences: { target_roles: ['SDET', 'Playwright Engineer'] }, contact: { phone: '' } } }];\n}"
+      },
+      "id": "get-profile",
+      "name": "Get Profile",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 80]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, title, company, location, work_mode, experience_requirement, skills, description, full_text FROM jobs WHERE status = 'discovered' ORDER BY scraped_at LIMIT 25",
+        "options": {}
+      },
+      "id": "pending-jobs",
+      "name": "Pending Jobs (discovered)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [480, 80],
+      "credentials": {
+        "postgres": {
+          "id": "afPostgres",
+          "name": "AutoForge Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const keys = $env.GEMINI_API_KEYS.split(',').map(s => s.trim()).filter(Boolean);\nconst key = keys[Math.floor(Math.random() * keys.length)];\nconst p = $('Get Profile').first().json;\nconst j = $json;\nconst prompt = `Score how well this job post fits the candidate, 0-100.\nCandidate: ${p.title}, ${p.years_of_experience} years. Skills: ${p.skills.join(', ')}. Target roles: ${p.preferences?.target_roles?.join(', ') || 'SDET, Playwright Engineer'}. Location: open to remote/global/relocation.\nJob: ${j.title} at ${j.company}. Location: ${j.location} (${j.work_mode}). Experience required: ${j.experience_requirement}. Skills: ${JSON.stringify(j.skills)}.\nPost text: ${(j.description || j.full_text || '').slice(0, 2500)}\nPenalise roles that are not test/QA automation, and experience requirements far above the candidate's.\nReturn JSON only: {\"score\": <int>, \"reasons\": \"<max 2 sentences>\"}`;\nreturn { json: { id: j.id, key, body: { contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0.3 } } } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "build-prompt",
+      "name": "Build Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 80]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $env.AI_MODEL || 'gemini-2.5-flash' }}:generateContent",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-goog-api-key",
+              "value": "={{ $json.key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 4000
+            }
+          }
+        }
+      },
+      "id": "gemini-score",
+      "name": "Gemini Score",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 80],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $json.candidates?.[0]?.content?.parts?.[0]?.text || '{}';\nlet r; try { r = JSON.parse(raw.replace(/^```json|```$/g, '').trim()); } catch (e) { r = null; }\nconst id = $('Build Prompt').item.json.id;\nconst score = r && Number.isFinite(+r.score) ? Math.round(+r.score) : 0;\nconst status = !r ? 'review' : score >= 70 ? 'qualified' : score >= 40 ? 'review' : 'skipped';\nreturn { json: { params: [id, status, score, r ? String(r.reasons || '') : 'parse_error'] } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "parse-score",
+      "name": "Parse Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1200, 80]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE jobs SET status = $2, match_score = $3, match_reasons = $4 WHERE id = $1",
+        "options": {
+          "queryReplacement": "={{ $json.params }}"
+        }
+      },
+      "id": "update-job",
+      "name": "Update Job Status",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1440, 80],
+      "credentials": {
+        "postgres": {
+          "id": "afPostgres",
+          "name": "AutoForge Postgres"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule (every 6h at :30)": {
+      "main": [[{ "node": "Get Profile", "type": "main", "index": 0 }]]
+    },
+    "Manual Run": {
+      "main": [[{ "node": "Get Profile", "type": "main", "index": 0 }]]
+    },
+    "Get Profile": {
+      "main": [[{ "node": "Pending Jobs (discovered)", "type": "main", "index": 0 }]]
+    },
+    "Pending Jobs (discovered)": {
+      "main": [[{ "node": "Build Prompt", "type": "main", "index": 0 }]]
+    },
+    "Build Prompt": {
+      "main": [[{ "node": "Gemini Score", "type": "main", "index": 0 }]]
+    },
+    "Gemini Score": {
+      "main": [[{ "node": "Parse Score", "type": "main", "index": 0 }]]
+    },
+    "Parse Score": {
+      "main": [[{ "node": "Update Job Status", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "afErrorNotifyLocal"
+  }
+}
