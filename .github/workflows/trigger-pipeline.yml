@@ -15,55 +15,108 @@ on:
           - full-pipeline
           - job-discovery-only
           - job-processing-only
+          - test-webhook
       max_posts:
         description: 'Max posts per query (job discovery)'
         required: false
         default: '15'
         type: string
+      webhook_url_override:
+        description: 'Override webhook URL for testing (optional)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
-
-env:
-  # These should be set as GitHub repository secrets
-  # N8N_WEBHOOK_URL: https://your-ngrok-url.ngrok.io/webhook/trigger-discovery
-  # N8N_WEBHOOK_SECRET: your-webhook-secret
 
 jobs:
   trigger-pipeline:
     name: Trigger n8n Pipeline
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Resolve Webhook URL
+        id: resolve-url
+        run: |
+          # Priority: input override > secret > fail
+          if [ -n "${{ github.event.inputs.webhook_url_override }}" ]; then
+            echo "url=${{ github.event.inputs.webhook_url_override }}" >> $GITHUB_OUTPUT
+            echo "source=input_override" >> $GITHUB_OUTPUT
+          elif [ -n "${{ secrets.N8N_WEBHOOK_URL }}" ]; then
+            echo "url=${{ secrets.N8N_WEBHOOK_URL }}" >> $GITHUB_OUTPUT
+            echo "source=secret" >> $GITHUB_OUTPUT
+          else
+            echo "url=" >> $GITHUB_OUTPUT
+            echo "source=none" >> $GITHUB_OUTPUT
+          fi
+
       - name: Validate Configuration
         run: |
-          if [ -z "${{ secrets.N8N_WEBHOOK_URL }}" ]; then
-            echo "::error::N8N_WEBHOOK_URL secret not set. Cannot trigger n8n pipeline."
-            echo "Set this to your n8n webhook URL (e.g., https://xxx.ngrok.io/webhook/trigger-discovery)"
+          WEBHOOK_URL="${{ steps.resolve-url.outputs.url }}"
+          WEBHOOK_SECRET="${{ secrets.N8N_WEBHOOK_SECRET }}"
+          TRIGGER_TYPE="${{ github.event.inputs.trigger_type }}"
+          
+          echo "Trigger type: $TRIGGER_TYPE"
+          echo "Webhook URL source: ${{ steps.resolve-url.outputs.source }}"
+          
+          if [ "$TRIGGER_TYPE" != "test-webhook" ] && [ -z "$WEBHOOK_URL" ]; then
+            echo "::error::N8N_WEBHOOK_URL not configured!"
+            echo ""
+            echo "To fix this:"
+            echo "1. Expose your local n8n (port 5678) via tunnel:"
+            echo "   ngrok http 5678"
+            echo "   # OR"
+            echo "   cloudflared tunnel --url http://localhost:5678"
+            echo ""
+            echo "2. Copy the HTTPS URL (e.g., https://abc123.ngrok.io)"
+            echo "3. Add to GitHub Secrets (Settings -> Secrets -> Actions -> New repository secret):"
+            echo "   Name: N8N_WEBHOOK_URL"
+            echo "   Value: https://your-tunnel-url.ngrok.io/webhook/trigger-discovery"
+            echo ""
+            echo "4. Optional: Add N8N_WEBHOOK_SECRET for auth"
+            echo "   Name: N8N_WEBHOOK_SECRET"
+            echo "   Value: your-random-secret (generate: openssl rand -hex 32)"
+            echo ""
+            echo "5. For test-webhook mode, you can also pass webhook_url_override input"
             exit 1
           fi
-          if [ -z "${{ secrets.N8N_WEBHOOK_SECRET }}" ]; then
-            echo "::warning::N8N_WEBHOOK_SECRET not set. Webhook will be called without auth."
+          
+          if [ -z "$WEBHOOK_SECRET" ] && [ "$TRIGGER_TYPE" != "test-webhook" ]; then
+            echo "::warning::N8N_WEBHOOK_SECRET not set. Webhook will be called without auth header."
           fi
 
       - name: Trigger Job Discovery (n8n Workflow 1)
         if: github.event.inputs.trigger_type == 'full-pipeline' || github.event.inputs.trigger_type == 'job-discovery-only' || github.event_name == 'schedule'
         id: discovery
+        continue-on-error: true
         run: |
+          WEBHOOK_URL="${{ steps.resolve-url.outputs.url }}"
+          WEBHOOK_SECRET="${{ secrets.N8N_WEBHOOK_SECRET }}"
+          MAX_POSTS="${{ github.event.inputs.max_posts }}"
+          
           echo "Triggering n8n job discovery webhook..."
-          echo "Webhook URL: ${{ secrets.N8N_WEBHOOK_URL }}"
+          echo "URL: $WEBHOOK_URL"
           
-          PAYLOAD='{"triggered_by": "github-actions", "execution_id": "${{ github.run_id }}", "max_posts": ${{ github.event.inputs.max_posts || 15 }}}'
+          PAYLOAD=$(jq -n             --arg triggered_by "github-actions"             --arg execution_id "${{ github.run_id }}"             --arg max_posts "$MAX_POSTS"             '{triggered_by: $triggered_by, execution_id: $execution_id, max_posts: ($max_posts | tonumber)}')
           
-          RESPONSE=$(curl -s -w "\n%{http_code}" -X POST "${{ secrets.N8N_WEBHOOK_URL }}" \
-            -H "Content-Type: application/json" \
-            -H "X-Webhook-Secret: ${{ secrets.N8N_WEBHOOK_SECRET }}" \
-            -d "$PAYLOAD" \
+          echo "Payload: $PAYLOAD"
+          
+          # Build curl command
+          CURL_CMD=(curl -s -w "\n%{http_code}" -X POST "$WEBHOOK_URL"
+            -H "Content-Type: application/json"
             --max-time 120)
           
+          if [ -n "$WEBHOOK_SECRET" ]; then
+            CURL_CMD+=(-H "X-Webhook-Secret: $WEBHOOK_SECRET")
+          fi
+          
+          CURL_CMD+=(-d "$PAYLOAD")
+          
+          RESPONSE=$("${CURL_CMD[@]}")
           HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
           BODY=$(echo "$RESPONSE" | head -n-1)
           
@@ -71,46 +124,45 @@ jobs:
           echo "Response: $BODY"
           
           if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ]; then
-            echo "✅ Job discovery triggered successfully"
+            echo "Job discovery triggered successfully"
             echo "triggered=true" >> $GITHUB_OUTPUT
+            echo "response_body=$BODY" >> $GITHUB_OUTPUT
           else
-            echo "::error::Failed to trigger job discovery (HTTP $HTTP_CODE)"
+            echo "::error::Failed to trigger job discovery (HTTP $HTTP_CODE): $BODY"
             echo "triggered=false" >> $GITHUB_OUTPUT
-            exit 1
+            echo "response_body=$BODY" >> $GITHUB_OUTPUT
           fi
-
-      - name: Wait for Job Discovery to Complete
-        if: steps.discovery.outputs.triggered == 'true'
-        run: |
-          echo "Job discovery webhook triggered. The n8n workflow will:"
-          echo "  1. Call local scraper HTTP service (SCRAPER_URL)"
-          echo "  2. Save discovered jobs to Neon PostgreSQL"
-          echo "  3. Subsequent n8n workflows run on their schedules:"
-          echo "     - Job Processing (every 6h at :30) - Gemini scoring"
-          echo "     - Email Outreach (Mon-Fri 09:30/10:00) - Draft & send"
-          echo "     - Reply Monitor (IMAP push) - Real-time"
-          echo "     - Follow-ups (Mon-Fri 11:00) - Automated follow-ups"
-          echo ""
-          echo "Monitor n8n executions at: ${{ secrets.N8N_WEBHOOK_URL }}/../ (n8n UI)"
-          echo "Check Neon database for job/outreach/reply data."
 
       - name: Trigger Job Processing Only
         if: github.event.inputs.trigger_type == 'job-processing-only'
+        id: processing
+        continue-on-error: true
         run: |
-          if [ -z "${{ secrets.N8N_PROCESSING_WEBHOOK_URL }}" ]; then
-            echo "::error::N8N_PROCESSING_WEBHOOK_URL secret not set for job processing trigger"
-            exit 1
+          PROCESSING_URL="${{ secrets.N8N_PROCESSING_WEBHOOK_URL }}"
+          WEBHOOK_SECRET="${{ secrets.N8N_WEBHOOK_SECRET }}"
+          
+          if [ -z "$PROCESSING_URL" ]; then
+            echo "::error::N8N_PROCESSING_WEBHOOK_URL secret not set"
+            echo "triggered=false" >> $GITHUB_OUTPUT
+            exit 0
           fi
           
           echo "Triggering n8n job processing webhook..."
-          PAYLOAD='{"triggered_by": "github-actions", "execution_id": "${{ github.run_id }}"}'
+          echo "URL: $PROCESSING_URL"
           
-          RESPONSE=$(curl -s -w "\n%{http_code}" -X POST "${{ secrets.N8N_PROCESSING_WEBHOOK_URL }}" \
-            -H "Content-Type: application/json" \
-            -H "X-Webhook-Secret: ${{ secrets.N8N_WEBHOOK_SECRET }}" \
-            -d "$PAYLOAD" \
+          PAYLOAD=$(jq -n             --arg triggered_by "github-actions"             --arg execution_id "${{ github.run_id }}"             '{triggered_by: $triggered_by, execution_id: $execution_id}')
+          
+          CURL_CMD=(curl -s -w "\n%{http_code}" -X POST "$PROCESSING_URL"
+            -H "Content-Type: application/json"
             --max-time 60)
           
+          if [ -n "$WEBHOOK_SECRET" ]; then
+            CURL_CMD+=(-H "X-Webhook-Secret: $WEBHOOK_SECRET")
+          fi
+          
+          CURL_CMD+=(-d "$PAYLOAD")
+          
+          RESPONSE=$("${CURL_CMD[@]}")
           HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
           BODY=$(echo "$RESPONSE" | head -n-1)
           
@@ -118,10 +170,49 @@ jobs:
           echo "Response: $BODY"
           
           if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ]; then
-            echo "✅ Job processing triggered successfully"
+            echo "Job processing triggered successfully"
+            echo "triggered=true" >> $GITHUB_OUTPUT
           else
-            echo "::error::Failed to trigger job processing (HTTP $HTTP_CODE)"
-            exit 1
+            echo "::error::Failed to trigger job processing (HTTP $HTTP_CODE): $BODY"
+            echo "triggered=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Test Webhook Connectivity
+        if: github.event.inputs.trigger_type == 'test-webhook'
+        id: test
+        continue-on-error: true
+        run: |
+          WEBHOOK_URL="${{ steps.resolve-url.outputs.url }}"
+          WEBHOOK_SECRET="${{ secrets.N8N_WEBHOOK_SECRET }}"
+          
+          echo "Testing webhook connectivity..."
+          echo "URL: $WEBHOOK_URL"
+          
+          PAYLOAD=$(jq -n             --arg triggered_by "github-actions-test"             --arg execution_id "${{ github.run_id }}"             --arg test "true"             '{triggered_by: $triggered_by, execution_id: $execution_id, test: $test}')
+          
+          CURL_CMD=(curl -s -w "\n%{http_code}" -X POST "$WEBHOOK_URL"
+            -H "Content-Type: application/json"
+            --max-time 30)
+          
+          if [ -n "$WEBHOOK_SECRET" ]; then
+            CURL_CMD+=(-H "X-Webhook-Secret: $WEBHOOK_SECRET")
+          fi
+          
+          CURL_CMD+=(-d "$PAYLOAD")
+          
+          RESPONSE=$("${CURL_CMD[@]}")
+          HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
+          BODY=$(echo "$RESPONSE" | head -n-1)
+          
+          echo "HTTP Status: $HTTP_CODE"
+          echo "Response: $BODY"
+          
+          if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ]; then
+            echo "Webhook test successful - n8n is reachable!"
+            echo "success=true" >> $GITHUB_OUTPUT
+          else
+            echo "::error::Webhook test failed (HTTP $HTTP_CODE): $BODY"
+            echo "success=false" >> $GITHUB_OUTPUT
           fi
 
       - name: Summary
@@ -132,17 +223,43 @@ jobs:
           echo "- **Trigger Type**: ${{ github.event.inputs.trigger_type || 'schedule (full-pipeline)' }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Workflow Run**: #${{ github.run_id }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Timestamp**: $(date -u +"%Y-%m-%d %H:%M:%S UTC")" >> $GITHUB_STEP_SUMMARY
+          echo "- **Webhook URL Source**: ${{ steps.resolve-url.outputs.source }}" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Pipeline Flow" >> $GITHUB_STEP_SUMMARY
-          echo "1. **GitHub Actions** → Triggers n8n webhook" >> $GITHUB_STEP_SUMMARY
-          echo "2. **n8n Workflow 1** (Job Discovery) → Calls local scraper → Saves to Neon" >> $GITHUB_STEP_SUMMARY
-          echo "3. **n8n Workflow 2** (Job Processing) → Runs every 6h at :30 → Gemini scoring" >> $GITHUB_STEP_SUMMARY
-          echo "4. **n8n Workflow 3** (Email Outreach) → Mon-Fri 09:30 draft, 10:00 send" >> $GITHUB_STEP_SUMMARY
-          echo "5. **n8n Workflow 4** (Reply Monitor) → IMAP push → Real-time classification" >> $GITHUB_STEP_SUMMARY
-          echo "6. **n8n Workflow 5** (Follow-ups) → Mon-Fri 11:00 → Max 2 follow-ups" >> $GITHUB_STEP_SUMMARY
-          echo "7. **n8n Workflow 0** (Error Alert) → On any failure → Throttled email" >> $GITHUB_STEP_SUMMARY
+          
+          if [ "${{ github.event.inputs.trigger_type }}" = "test-webhook" ]; then
+            if [ "${{ steps.test.outputs.success }}" = "true" ]; then
+              echo "### Webhook Test PASSED" >> $GITHUB_STEP_SUMMARY
+            else
+              echo "### Webhook Test FAILED" >> $GITHUB_STEP_SUMMARY
+            fi
+          elif [ "${{ steps.discovery.outputs.triggered }}" = "true" ]; then
+            echo "### Job Discovery Triggered" >> $GITHUB_STEP_SUMMARY
+          elif [ "${{ steps.processing.outputs.triggered }}" = "true" ]; then
+            echo "### Job Processing Triggered" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "### Trigger Failed" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "**Error Details:**" >> $GITHUB_STEP_SUMMARY
+            echo "- Discovery: ${{ steps.discovery.outputs.response_body || 'N/A' }}" >> $GITHUB_STEP_SUMMARY
+            echo "- Processing: ${{ steps.processing.outputs.response_body || 'N/A' }}" >> $GITHUB_STEP_SUMMARY
+          fi
+          
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Required GitHub Secrets" >> $GITHUB_STEP_SUMMARY
-          echo "- \`N8N_WEBHOOK_URL\` - Your n8n webhook URL (expose via ngrok/cloudflare tunnel)" >> $GITHUB_STEP_SUMMARY
-          echo "- \`N8N_WEBHOOK_SECRET\` - Shared secret for webhook auth" >> $GITHUB_STEP_SUMMARY
-          echo "- \`N8N_PROCESSING_WEBHOOK_URL\` (optional) - Separate webhook for job processing trigger" >> $GITHUB_STEP_SUMMARY
+          echo "### Pipeline Flow (after trigger)" >> $GITHUB_STEP_SUMMARY
+          echo "1. **n8n Workflow 1** (Job Discovery) -> Calls local scraper -> Saves to Neon" >> $GITHUB_STEP_SUMMARY
+          echo "2. **n8n Workflow 2** (Job Processing) -> Runs every 6h at :30 -> Gemini scoring" >> $GITHUB_STEP_SUMMARY
+          echo "3. **n8n Workflow 3** (Email Outreach) -> Mon-Fri 09:30 draft, 10:00 send" >> $GITHUB_STEP_SUMMARY
+          echo "4. **n8n Workflow 4** (Reply Monitor) -> IMAP push -> Real-time classification" >> $GITHUB_STEP_SUMMARY
+          echo "5. **n8n Workflow 5** (Follow-ups) -> Mon-Fri 11:00 -> Max 2 follow-ups" >> $GITHUB_STEP_SUMMARY
+          echo "6. **n8n Workflow 0** (Error Alert) -> On any failure -> Throttled email" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Required Setup" >> $GITHUB_STEP_SUMMARY
+          echo "1. **Local services running:**" >> $GITHUB_STEP_SUMMARY
+          echo "   - Scraper: \`python scraper/app.py\` (port 5000)" >> $GITHUB_STEP_SUMMARY
+          echo "   - n8n: \`n8n start\` (port 5678)" >> $GITHUB_STEP_SUMMARY
+          echo "2. **Expose n8n via tunnel:** \`ngrok http 5678\`" >> $GITHUB_STEP_SUMMARY
+          echo "3. **GitHub Secrets:**" >> $GITHUB_STEP_SUMMARY
+          echo "   - \`N8N_WEBHOOK_URL\` = \`https://your-tunnel.ngrok.io/webhook/trigger-discovery\`" >> $GITHUB_STEP_SUMMARY
+          echo "   - \`N8N_WEBHOOK_SECRET\` = random 32-char string" >> $GITHUB_STEP_SUMMARY
+          echo "4. **n8n credentials configured:** afPostgres, afSmtp, afImap" >> $GITHUB_STEP_SUMMARY
+          echo "5. **Workflows imported & activated** in n8n UI" >> $GITHUB_STEP_SUMMARY
