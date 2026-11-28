@@ -21,6 +21,7 @@ class SessionExpired(Exception):
 
 LINKEDIN_BASE = "https://www.linkedin.com"
 
+
 def absolute_url(url):
     if not url:
         return None
@@ -30,6 +31,7 @@ def absolute_url(url):
     if url.startswith("/"):
         return urljoin(LINKEDIN_BASE, url)
     return url
+
 
 class LinkedInPostScraper:
     def __init__(self, headless: bool = True):
@@ -46,7 +48,8 @@ class LinkedInPostScraper:
         missing_permalink = 0
         saved = 0
         encoded_keywords = keywords.replace(" ", "%20")
-        url = f"https://www.linkedin.com/search/results/content/?keywords={encoded_keywords}&origin=GLOBAL_SEARCH_HEADER&datePosted=%5B%22past-24h%22%5D"
+        # Search posts (feed content) - hiring posts are often shared as regular posts
+        url = f"https://www.linkedin.com/search/results/content/?keywords={encoded_keywords}&origin=FACETED_SEARCH&datePosted=%5B%22past-24h%22%5D"
 
         logger.info(f"Opening browser session for LinkedIn feed content search: '{keywords}'")
 
@@ -146,35 +149,35 @@ class LinkedInPostScraper:
                         known_method = None
 
                         try:
-                                # Grant clipboard permissions for LinkedIn origin
-                                context.grant_permissions(['clipboard-read', 'clipboard-write'], origins=['https://www.linkedin.com'])
-                                # Scroll card into view
-                                card.evaluate('element => element.scrollIntoView({behavior: "smooth", block: "center"})')
-                                page.wait_for_timeout(200)
-                                # Find the control menu button
-                                menu_btn = card.locator('button[aria-label^="Open control menu for post"]').first
-                                if menu_btn.is_visible():
-                                    menu_btn.click(timeout=2000)
-                                    # Wait for menu to appear
-                                    page.wait_for_selector('div[role="menu"]', timeout=3000)
-                                    # Find "Copy link to post" item
-                                    copy_item = page.locator('div[role="menu"] >> text="Copy link to post"').first
-                                    if copy_item.is_visible():
-                                        copy_item.click(timeout=2000)
-                                        page.wait_for_timeout(300)
-                                        # Read clipboard
-                                        clipboard_text = page.evaluate("() => navigator.clipboard.readText()")
-                                        if clipboard_text:
-                                            post_url = clipboard_text.strip()
-                                            # Remove query string
-                                            if '?' in post_url:
-                                                post_url = post_url.split('?')[0]
-                                            known_method = 'menu'
-                                    # Close menu by pressing Escape
-                                    try:
-                                        page.keyboard.press('Escape')
-                                    except:
-                                        pass
+                            # Grant clipboard permissions for LinkedIn origin
+                            context.grant_permissions(['clipboard-read', 'clipboard-write'], origins=['https://www.linkedin.com'])
+                            # Scroll card into view
+                            card.evaluate('element => element.scrollIntoView({behavior: "smooth", block: "center"})')
+                            page.wait_for_timeout(200)
+                            # Find the control menu button
+                            menu_btn = card.locator('button[aria-label^="Open control menu for post"]').first
+                            if menu_btn.is_visible():
+                                menu_btn.click(timeout=2000)
+                                # Wait for menu to appear
+                                page.wait_for_selector('div[role="menu"]', timeout=3000)
+                                # Find "Copy link to post" item
+                                copy_item = page.locator('div[role="menu"] >> text="Copy link to post"').first
+                                if copy_item.is_visible():
+                                    copy_item.click(timeout=2000)
+                                    page.wait_for_timeout(300)
+                                    # Read clipboard
+                                    clipboard_text = page.evaluate("() => navigator.clipboard.readText()")
+                                    if clipboard_text:
+                                        post_url = clipboard_text.strip()
+                                        # Remove query string
+                                        if '?' in post_url:
+                                            post_url = post_url.split('?')[0]
+                                        known_method = 'menu'
+                                # Close menu by pressing Escape
+                                try:
+                                    page.keyboard.press('Escape')
+                                except:
+                                    pass
                         except Exception as e:
                             logger.debug(f"Menu-based permalink extraction failed: {e}")
 
@@ -278,6 +281,7 @@ class LinkedInPostScraper:
             f"missing_permalink={missing_permalink}, saved={saved}"
         )
         return posts
+
 
 def scrape_linkedin_posts(query: str, max_posts: int = 15, date_filter: str = "past-24h"):
     scraper = LinkedInPostScraper()
